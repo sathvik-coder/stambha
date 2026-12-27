@@ -123,7 +123,7 @@ enum Scenario {
 #[derive(Subcommand)]
 pub enum Command {
     /// Build `stela.efi` with its GPU stacks and guest components: NVK
-    /// over nouveau, and, outside a release, amdgpu and the Intel port,
+    /// over nouveau and amdgpu in every image, plus the Intel port outside a release,
     /// whose GPUs draw on RADV and ANV where the image's Mesa build holds
     /// them ([`linked_features`]).
     Build {
@@ -540,9 +540,9 @@ enum Gpu {
 /// draw is then the image's own detection: AMD's stack gives RADV and
 /// Intel's ANV where `gpu nvk` built them (`stela_vulkan_amd`,
 /// `stela_vulkan_intel`), and otherwise their GPUs show frames another GPU
-/// draws. A release leaves the AMD and Intel ports and their firmware out.
+/// draws. A release leaves the Intel port and its firmware out.
 pub(crate) fn linked_features(release: bool) -> &'static str {
-    if release { "nvk" } else { "nvk,amdgpu,intel" }
+    if release { "nvk,amdgpu" } else { "nvk,amdgpu,intel" }
 }
 
 fn build_for_boot(release: bool, diagnostics: bool, gpu: Gpu) -> Result<PathBuf> {
