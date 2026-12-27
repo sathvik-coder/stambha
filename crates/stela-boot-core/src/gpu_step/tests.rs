@@ -21,7 +21,9 @@ use stela_drivers::gpu::stack::GpuStack;
 /// Which image boots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Build {
-    /// A release: `nvk` alone, so the AMD and Intel ports are not in it.
+    /// A legacy NVIDIA-only image, used to test the no-AMD fallback path.
+    NvidiaOnly,
+    /// A release: NVK and AMDGPU/RADV; Intel remains out.
     Release,
     /// `nvk`, `amdgpu` and `intel`, with RADV and ANV in the image.
     Full,
@@ -145,15 +147,20 @@ impl Gpu {
                 integrated: Some(false),
                 keeps_picture: false,
             }),
-            (Build::Full, Vendor::Amd | Vendor::Intel) => self.table.map(|integrated| Driven {
+            (Build::Release | Build::Full, Vendor::Amd) => self.table.map(|integrated| Driven {
                 draws: true,
                 integrated,
                 keeps_picture: self.vendor == AMD && self.device == 0x15d8,
             }),
+            (Build::Full, Vendor::Intel) => self.table.map(|integrated| Driven {
+                draws: true,
+                integrated,
+                keeps_picture: false,
+            }),
             _ => Err(adapter.unavailable_reason()),
         };
         // The ports' own tables, where this binary holds them.
-        if build == Build::Full
+        if build != Build::NvidiaOnly
             && let Ok(port) = GpuStack::select(&adapter)
             && port.vendor != Vendor::Nvidia
         {
@@ -455,7 +462,8 @@ fn boot(pc: &[Gpu], build: Build) -> (Vec<String>, Vec<String>) {
             .map(|line| format!("GPU FALLBACK {line}")),
     );
     let ports: &[Vendor] = match build {
-        Build::Release => &[Vendor::Nvidia],
+        Build::NvidiaOnly => &[Vendor::Nvidia],
+        Build::Release => &[Vendor::Nvidia, Vendor::Amd],
         Build::Full => &[Vendor::Nvidia, Vendor::Amd, Vendor::Intel],
     };
     let names: Vec<String> = adapters.iter().map(Adapter::name).collect();
@@ -649,7 +657,7 @@ fn a_desktop_with_an_nvidia_card_alone() {
 --
 GPU SELECT 0000:01:00.0 10de:2c02 rev a1 NVIDIA GeForce RTX 5080: discrete, draws; started first
 GPU SELECT started in this order: NVIDIA GeForce RTX 5080 at 0000:01:00.0. A discrete GPU that draws gives the Metal device before an integrated one, and the next one does where it fails; the display is the first of them with a connected display, else the firmware's screen"#;
-    assert_boots(pc, Build::Release, both);
+    assert_boots(pc, Build::NvidiaOnly, both);
     assert_boots(pc, Build::Full, both);
 }
 
@@ -659,7 +667,7 @@ fn a_desktop_with_an_amd_card_alone() {
     let pc: &[Gpu] = &[RX_7900_XTX.screen()];
     assert_boots(
         pc,
-        Build::Release,
+        Build::NvidiaOnly,
         r#"[ warn ]  Starting the GPU (this PC has no NVIDIA GPU, only the AMD Radeon RX 7900 XTX: Stambha needs an NVIDIA GeForce GTX 16 or RTX 20, 30, 40 or 50 series GPU)
 --
 GPU SELECT 0000:03:00.0 1002:744c rev c8 AMD Radeon RX 7900 XTX: not used: AMDGPU is not ported to Stambha
@@ -675,13 +683,27 @@ GPU SELECT started in this order: AMD Radeon RX 7900 XTX at 0000:03:00.0. A disc
     );
 }
 
+/// A shipped release includes AMDGPU and RADV, so an AMD card can draw without an NVIDIA fallback.
+#[test]
+fn a_release_drives_an_amd_card() {
+    let pc: &[Gpu] = &[RX_7900_XTX.screen()];
+    assert_boots(
+        pc,
+        Build::Release,
+        r#"[  ok  ]  Starting the GPU (AMD Radeon RX 7900 XTX)
+--
+GPU SELECT 0000:03:00.0 1002:744c rev c8 AMD Radeon RX 7900 XTX: integrated or discrete, as its probe tells, draws; started first
+GPU SELECT started in this order: AMD Radeon RX 7900 XTX at 0000:03:00.0. A discrete GPU that draws gives the Metal device before an integrated one, and the next one does where it fails; the display is the first of them with a connected display, else the firmware's screen"#,
+    );
+}
+
 /// An Intel Arc card alone, as an AMD card.
 #[test]
 fn a_desktop_with_an_intel_arc_card_alone() {
     let pc: &[Gpu] = &[ARC_A770.screen()];
     assert_boots(
         pc,
-        Build::Release,
+        Build::NvidiaOnly,
         r#"[ warn ]  Starting the GPU (this PC has no NVIDIA GPU, only the Intel Arc A770: Stambha needs an NVIDIA GeForce GTX 16 or RTX 20, 30, 40 or 50 series GPU)
 --
 GPU SELECT 0000:03:00.0 8086:56a0 rev 08 Intel Arc A770: not used: no driver here runs Stambha's Metal device on this Intel GPU
@@ -703,7 +725,7 @@ fn a_pc_with_an_amd_integrated_gpu_alone() {
     let pc: &[Gpu] = &[RADEON_780M.screen()];
     assert_boots(
         pc,
-        Build::Release,
+        Build::NvidiaOnly,
         r#"[ warn ]  Starting the GPU (this PC has no NVIDIA GPU, only the AMD Radeon 780M Graphics: Stambha needs an NVIDIA GeForce GTX 16 or RTX 20, 30, 40 or 50 series GPU)
 --
 GPU SELECT 0000:65:00.0 1002:15bf rev c1 AMD Radeon 780M Graphics: not used: AMDGPU is not ported to Stambha
@@ -725,7 +747,7 @@ fn a_pc_with_an_intel_integrated_gpu_alone() {
     let pc: &[Gpu] = &[IRIS_XE.screen()];
     assert_boots(
         pc,
-        Build::Release,
+        Build::NvidiaOnly,
         r#"[ warn ]  Starting the GPU (this PC has no NVIDIA GPU, only the Intel Iris Xe Graphics: Stambha needs an NVIDIA GeForce GTX 16 or RTX 20, 30, 40 or 50 series GPU)
 --
 GPU SELECT 0000:00:02.0 8086:9a49 rev 01 Intel Iris Xe Graphics: not used: no driver here runs Stambha's Metal device on this Intel GPU
@@ -747,7 +769,7 @@ fn a_laptop_with_nvidia_and_intel_gpus_and_the_panel_on_the_intel_one() {
     let pc: &[Gpu] = &[IRIS_XE_RPL.screen(), RTX_4060_LAPTOP];
     assert_boots(
         pc,
-        Build::Release,
+        Build::NvidiaOnly,
         r#"[  ok  ]  Starting the GPU (NVIDIA GeForce RTX 4060 Laptop GPU)
           No screen is connected to the NVIDIA GeForce RTX 4060 Laptop GPU, so Stambha copies each frame of macOS to the screen the PC started on. The picture is slower than on a screen connected to the GPU.
 --
@@ -773,7 +795,7 @@ fn a_laptop_with_nvidia_and_intel_gpus_and_the_mux_on_the_nvidia_one() {
     let pc: &[Gpu] = &[IRIS_XE_RPL, RTX_4060_LAPTOP.screen()];
     assert_boots(
         pc,
-        Build::Release,
+        Build::NvidiaOnly,
         r#"[  ok  ]  Starting the GPU (NVIDIA GeForce RTX 4060 Laptop GPU)
 --
 GPU SELECT 0000:00:02.0 8086:a7a0 rev 04 Intel Iris Xe Graphics: not used: no driver here runs Stambha's Metal device on this Intel GPU
@@ -797,7 +819,7 @@ fn a_laptop_with_nvidia_and_amd_gpus_and_the_panel_on_the_amd_one() {
     let pc: &[Gpu] = &[RTX_4060_LAPTOP, RADEON_780M.screen()];
     assert_boots(
         pc,
-        Build::Release,
+        Build::NvidiaOnly,
         r#"[  ok  ]  Starting the GPU (NVIDIA GeForce RTX 4060 Laptop GPU)
           No screen is connected to the NVIDIA GeForce RTX 4060 Laptop GPU, so Stambha copies each frame of macOS to the screen the PC started on. The picture is slower than on a screen connected to the GPU.
 --
@@ -823,7 +845,7 @@ fn a_laptop_with_nvidia_and_amd_gpus_and_the_mux_on_the_nvidia_one() {
     let pc: &[Gpu] = &[RTX_4060_LAPTOP.screen(), RADEON_780M];
     assert_boots(
         pc,
-        Build::Release,
+        Build::NvidiaOnly,
         r#"[  ok  ]  Starting the GPU (NVIDIA GeForce RTX 4060 Laptop GPU)
 --
 GPU SELECT 0000:01:00.0 10de:28e0 rev a1 NVIDIA GeForce RTX 4060 Laptop GPU: discrete, draws; started first
@@ -847,7 +869,7 @@ fn a_laptop_with_two_amd_gpus_and_the_panel_on_the_integrated_one() {
     let pc: &[Gpu] = &[RX_7600M_XT, RADEON_780M.screen()];
     assert_boots(
         pc,
-        Build::Release,
+        Build::NvidiaOnly,
         r#"[ warn ]  Starting the GPU (this PC has no NVIDIA GPU, only the AMD Radeon RX 7600M XT and the AMD Radeon 780M Graphics: Stambha needs an NVIDIA GeForce GTX 16 or RTX 20, 30, 40 or 50 series GPU)
 --
 GPU SELECT 0000:03:00.0 1002:7480 rev c7 AMD Radeon RX 7600M XT: not used: AMDGPU is not ported to Stambha
@@ -872,7 +894,7 @@ fn a_laptop_with_two_amd_gpus_and_the_mux_on_the_discrete_one() {
     let pc: &[Gpu] = &[RX_7600M_XT.screen(), RADEON_780M];
     assert_boots(
         pc,
-        Build::Release,
+        Build::NvidiaOnly,
         r#"[ warn ]  Starting the GPU (this PC has no NVIDIA GPU, only the AMD Radeon RX 7600M XT and the AMD Radeon 780M Graphics: Stambha needs an NVIDIA GeForce GTX 16 or RTX 20, 30, 40 or 50 series GPU)
 --
 GPU SELECT 0000:03:00.0 1002:7480 rev c7 AMD Radeon RX 7600M XT: not used: AMDGPU is not ported to Stambha
@@ -896,7 +918,7 @@ fn a_desktop_with_a_card_and_an_integrated_gpu_and_the_monitor_on_the_card() {
     let pc: &[Gpu] = &[UHD_770, RTX_5080.screen()];
     assert_boots(
         pc,
-        Build::Release,
+        Build::NvidiaOnly,
         r#"[  ok  ]  Starting the GPU (NVIDIA GeForce RTX 5080)
 --
 GPU SELECT 0000:00:02.0 8086:a780 rev 04 Intel UHD Graphics 770: not used: no driver here runs Stambha's Metal device on this Intel GPU
@@ -920,7 +942,7 @@ fn a_desktop_with_a_card_and_an_integrated_gpu_and_the_monitor_on_the_motherboar
     let pc: &[Gpu] = &[UHD_770.screen(), RTX_5080];
     assert_boots(
         pc,
-        Build::Release,
+        Build::NvidiaOnly,
         r#"[  ok  ]  Starting the GPU (NVIDIA GeForce RTX 5080)
           No screen is connected to the NVIDIA GeForce RTX 5080, so Stambha copies each frame of macOS to the screen the PC started on. The picture is slower than on a screen connected to the GPU.
 --
@@ -951,7 +973,7 @@ fn a_card_whose_claim_is_refused_leaves_the_integrated_gpu_to_draw() {
     ];
     assert_boots(
         pc,
-        Build::Release,
+        Build::NvidiaOnly,
         r#"[ warn ]  Starting the GPU (the NVIDIA GeForce RTX 5080 at 0000:01:00.0 did not start: the GPU's register BAR does not decode. The boot log on this USB has the rest)
 --
 GPU SELECT 0000:00:02.0 8086:a780 rev 04 Intel UHD Graphics 770: not used: no driver here runs Stambha's Metal device on this Intel GPU
@@ -979,7 +1001,7 @@ fn a_card_whose_driver_fails_leaves_the_integrated_gpu_that_shows_the_monitor_to
     let pc: &[Gpu] = &[UHD_770.screen(), RTX_5080.unbound()];
     assert_boots(
         pc,
-        Build::Release,
+        Build::NvidiaOnly,
         r#"[ warn ]  the NVIDIA GeForce RTX 5080 at 0000:01:00.0 did not start: its driver nouveau stopped with an error. The boot log on this USB says why
 [ warn ]  Starting the GPU (no GPU started; the lines above say why)
 --
@@ -1007,7 +1029,7 @@ fn a_card_whose_driver_fails_with_the_monitor_on_it_gives_way_to_the_integrated_
     let pc: &[Gpu] = &[UHD_770, RTX_5080.screen().unbound()];
     assert_boots(
         pc,
-        Build::Release,
+        Build::NvidiaOnly,
         r#"[ warn ]  the NVIDIA GeForce RTX 5080 at 0000:01:00.0 did not start: its driver nouveau stopped with an error. The screen the PC started on is wired to it and stays dark: the GPU was reset for its driver. The boot log on this USB says why
 [ warn ]  Starting the GPU (no GPU started; the lines above say why)
 --
@@ -1040,7 +1062,7 @@ fn a_server_with_a_bmc_display_beside_a_card() {
 GPU SELECT 0000:02:00.0 1a03:2000 rev 52 display adapter: not used: no Stambha GPU backend for this PCI vendor
 GPU SELECT 0000:41:00.0 10de:2c02 rev a1 NVIDIA GeForce RTX 5080: discrete, draws; started first
 GPU SELECT started in this order: NVIDIA GeForce RTX 5080 at 0000:41:00.0. A discrete GPU that draws gives the Metal device before an integrated one, and the next one does where it fails; the display is the first of them with a connected display, else the firmware's screen"#;
-    assert_boots(pc, Build::Release, both);
+    assert_boots(pc, Build::NvidiaOnly, both);
     assert_boots(pc, Build::Full, both);
 }
 
@@ -1050,7 +1072,7 @@ fn a_server_with_only_a_bmc_display() {
     let pc: &[Gpu] = &[BMC.screen()];
     assert_boots(
         pc,
-        Build::Release,
+        Build::NvidiaOnly,
         r#"[ warn ]  Starting the GPU (this PC has no NVIDIA GPU: Stambha needs an NVIDIA GeForce GTX 16 or RTX 20, 30, 40 or 50 series GPU)
 --
 GPU SELECT 0000:02:00.0 1a03:2000 rev 52 display adapter: not used: no Stambha GPU backend for this PCI vendor
@@ -1072,7 +1094,7 @@ fn a_desktop_with_only_a_gpu_no_build_drives() {
     let pc: &[Gpu] = &[RX_580.screen()];
     assert_boots(
         pc,
-        Build::Release,
+        Build::NvidiaOnly,
         r#"[ warn ]  Starting the GPU (this PC has no NVIDIA GPU, only the AMD Radeon RX 580 Series: Stambha needs an NVIDIA GeForce GTX 16 or RTX 20, 30, 40 or 50 series GPU)
 --
 GPU SELECT 0000:03:00.0 1002:67df rev e7 AMD Radeon RX 580 Series: not used: AMDGPU is not ported to Stambha
@@ -1099,7 +1121,7 @@ fn a_card_refused_for_missing_firmware() {
 GPU SELECT 0000:01:00.0 10de:2c02 rev a1 NVIDIA GeForce RTX 5080: discrete, draws; not started: its claim was refused: no pinned firmware for the observed GPU chipset was loaded
 GPU SELECT started none
 GPU FALLBACK 0000:01:00.0 NVIDIA GeForce RTX 5080: its claim was refused: no pinned firmware for the observed GPU chipset was loaded; no other GPU of this PC can draw in its place"#;
-    assert_boots(pc, Build::Release, both);
+    assert_boots(pc, Build::NvidiaOnly, both);
     assert_boots(pc, Build::Full, both);
 }
 
@@ -1112,7 +1134,7 @@ fn a_laptop_whose_nvidia_gpu_lacks_firmware_draws_on_the_integrated_one() {
     ];
     assert_boots(
         pc,
-        Build::Release,
+        Build::NvidiaOnly,
         r#"[ warn ]  Starting the GPU (the USB has no firmware for this PC's NVIDIA GeForce RTX 4060 Laptop GPU. On another computer, plug in this USB and run `stambha repair`)
 --
 GPU SELECT 0000:00:02.0 8086:a7a0 rev 04 Intel Iris Xe Graphics: not used: no driver here runs Stambha's Metal device on this Intel GPU
@@ -1137,7 +1159,7 @@ GPU FALLBACK 0000:01:00.0 NVIDIA GeForce RTX 4060 Laptop GPU: its claim was refu
 /// the AMD and Intel ports nor what they drive, and a PC with only AMD or
 /// Intel GPUs gets the words of a PC without an NVIDIA GPU.
 #[test]
-fn a_release_never_mentions_the_amd_and_intel_ports() {
+fn a_nvidia_only_build_never_mentions_the_amd_and_intel_ports() {
     let others: &[&[Gpu]] = &[
         &[RX_7900_XTX.screen()],
         &[ARC_A770.screen()],
@@ -1148,7 +1170,7 @@ fn a_release_never_mentions_the_amd_and_intel_ports() {
         &[RX_580.screen()],
     ];
     for pc in others {
-        let (screen, _) = boot(pc, Build::Release);
+        let (screen, _) = boot(pc, Build::NvidiaOnly);
         assert_eq!(screen.len(), 1, "{screen:?}");
         assert!(
             screen[0]
@@ -1169,7 +1191,7 @@ fn a_release_never_mentions_the_amd_and_intel_ports() {
         &[BMC.screen()],
     ];
     for pc in others.iter().chain(mixed) {
-        let (screen, _) = boot(pc, Build::Release);
+        let (screen, _) = boot(pc, Build::NvidiaOnly);
         let screen = screen.join(
             "
 ",
@@ -1225,7 +1247,7 @@ fn assert_falls_back(pc: &[Gpu], failed: usize, cells: &[(&str, &str, &str)]) {
     for &(stage, release, full) in cells {
         let pc = failing(pc, failed, stage);
         assert_eq!(
-            fallback_text(&pc, Build::Release),
+            fallback_text(&pc, Build::NvidiaOnly),
             release,
             "{stage} Release"
         );
@@ -1460,7 +1482,7 @@ GPU FALLBACK 0000:01:00.0 NVIDIA GeForce RTX 5080: nouveau bound it, and its Met
 /// fails at any stage: its screen is the one it showed before fallbacks,
 /// and its log says no other GPU can draw.
 #[test]
-fn a_release_falls_back_to_no_other_maker() {
+fn a_nvidia_only_build_falls_back_to_no_other_maker() {
     let pcs: &[(&[Gpu], usize)] = &[
         (&[UHD_770, RTX_5080.screen()], 1),
         (&[UHD_770.screen(), RTX_5080], 1),
@@ -1472,7 +1494,7 @@ fn a_release_falls_back_to_no_other_maker() {
     ];
     for &(pc, failed) in pcs {
         for stage in ["claim", "probe", "metal"] {
-            let (screen, log) = boot(&failing(pc, failed, stage), Build::Release);
+            let (screen, log) = boot(&failing(pc, failed, stage), Build::NvidiaOnly);
             let screen = screen.join("\n");
             for words in [
                 "in its place",
