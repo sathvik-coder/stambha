@@ -35,7 +35,7 @@ native-profile = ["stela-soc/native-profile", "stela-engine/native-profile"]
 nvk = ["dep:stela-mesa", "stela-drivers/metal-linked"]
 # amdgpu in the image's Linux environment, for the AMD GPUs its table holds,
 # with their firmware in the bundle; its GPUs draw on RADV where the image's
-# Mesa build holds it. `cargo xtask boot build` turns it on outside a release.
+# Mesa build holds it. `cargo xtask boot build` includes it in every image.
 amdgpu = ["stela-drivers/amdgpu-port", "stela-loader/amdgpu-port"]
 # xe and i915 in the image's Linux environment, for the Intel GPUs their
 # tables hold and ANV opens, with their firmware in the bundle; their GPUs
