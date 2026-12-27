@@ -307,8 +307,8 @@ jobs:
       - name: Build stambha
         run: |
           export STELA_EFI="$PWD/efi/stela.efi"
-          # As the release image, without the AMD port: no AMD firmware on
-          # the sticks it makes.
+          # The CLI has no kernel-driver features of its own; its embedded
+          # stela.efi already carries the release's AMD and NVIDIA GPU stacks.
           for target in ${{ matrix.targets }}; do
             cargo build --release --locked -p stela-cli --no-default-features --target "$target"
           done
