@@ -228,8 +228,8 @@ pub(super) const RADV: Driver = Driver {
     // here the bytes of the one note `compat/mesa/build_id.c` gives NVK and ANV.
     options: &["-Damd-use-llvm=false", RADV_BUILD_ID],
     host_tools: true,
-    // A release image holds no amdgpu, so none of its GPUs asks for RADV.
-    released: false,
+    // A release image holds amdgpu, so its supported GPUs need RADV to draw.
+    released: true,
     model: "radv_query.c",
     stand_ins: &["radv_nir_options", "radv_submit"],
     libraries: &[&LIBDRM_AMDGPU],
